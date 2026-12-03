@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 
 type FormStatus = 'idle' | 'uploading' | 'success' | 'error';
 
@@ -15,23 +15,36 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
-const ACCEPTED_TYPES = [
-  'application/vnd.ms-powerpoint',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'application/pdf',
-];
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MiB
 const ACCEPTED_EXTENSIONS = ['.ppt', '.pptx', '.pdf'];
+
+function parseS3ErrorMessage(responseText: string): string | null {
+  if (!responseText) return null;
+  const match = responseText.match(/<Message>([^<]+)<\/Message>/i);
+  return match?.[1]?.trim() || null;
+}
 
 export default function SubmissionForm({ deadlineText }: { deadlineText?: string } = {}) {
   const [regCode, setRegCode] = useState('');
+  const [submittedRegCode, setSubmittedRegCode] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [status, setStatus] = useState<FormStatus>('idle');
   const [progress, setProgress] = useState(0);
+  const [uploadStage, setUploadStage] = useState('');
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [serverError, setServerError] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const xhrRef = useRef<XMLHttpRequest | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (xhrRef.current) {
+        xhrRef.current.abort();
+        xhrRef.current = null;
+      }
+    };
+  }, []);
 
   const validateRegCode = (value: string): string | undefined => {
     if (!value.trim()) return 'Registration code is required.';
@@ -46,6 +59,7 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
     if (!f) return 'Please select a file to upload.';
     const ext = '.' + f.name.split('.').pop()?.toLowerCase();
     if (!ACCEPTED_EXTENSIONS.includes(ext)) return 'Only .ppt, .pptx, and .pdf files are accepted.';
+    if (f.size <= 0) return 'Selected file is empty (0 bytes).';
     if (f.size > MAX_FILE_SIZE) return `File size exceeds 25 MB limit (${formatFileSize(f.size)}).`;
     return undefined;
   };
@@ -80,6 +94,62 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
     setIsDragOver(false);
   }, []);
 
+  const putFileDirect = (
+    uploadUrl: string,
+    targetFile: File,
+    contentType: string
+  ): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhrRef.current = xhr;
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          const ratio = event.loaded / event.total;
+          const mapped = 4 + Math.round(ratio * 90);
+          setProgress(Math.min(94, mapped));
+          setUploadStage(
+            `Uploading directly to storage… (${formatFileSize(event.loaded)} / ${formatFileSize(event.total)})`
+          );
+        }
+      };
+
+      xhr.onload = () => {
+        xhrRef.current = null;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else {
+          const s3Msg = parseS3ErrorMessage(xhr.responseText);
+          reject(
+            new Error(
+              s3Msg
+                ? `Storage upload failed (${xhr.status}): ${s3Msg}`
+                : `Storage upload failed (HTTP ${xhr.status}). Please try again.`
+            )
+          );
+        }
+      };
+
+      xhr.onerror = () => {
+        xhrRef.current = null;
+        reject(
+          new Error(
+            'Direct upload to storage failed due to a network or storage CORS error. Please check your internet connection and try again.'
+          )
+        );
+      };
+
+      xhr.onabort = () => {
+        xhrRef.current = null;
+        reject(new Error('Upload was cancelled.'));
+      };
+
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.send(targetFile);
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -89,21 +159,13 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
       setErrors({ reg_code: regErr, file: fileErr });
       return;
     }
+
+    const selectedFile = file!;
     setErrors({});
     setServerError('');
     setStatus('uploading');
-    setProgress(0);
-
-    // Simulate upload progress
-    const progressInterval = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 90) {
-          clearInterval(progressInterval);
-          return 90;
-        }
-        return prev + Math.random() * 15 + 5;
-      });
-    }, 300);
+    setProgress(2);
+    setUploadStage('Verifying team & preparing secure upload…');
 
     try {
       let normalizedCode = regCode.trim().toUpperCase().replace(/\s+/g, '-').replace(/-+/g, '-');
@@ -112,37 +174,77 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
         if (match) normalizedCode = `${match[1]}-${match[2]}`;
       }
 
-      const formData = new FormData();
-      formData.append('reg_code', normalizedCode);
-      formData.append('file', file!);
-
-      const res = await fetch('/api/submissions', {
+      // 1. Request short-lived presigned Filebase upload URL (JSON metadata only — no file bytes)
+      const presignRes = await fetch('/api/submissions/upload-url', {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reg_code: normalizedCode,
+          filename: selectedFile.name,
+          contentType: selectedFile.type || 'application/octet-stream',
+          size: selectedFile.size,
+        }),
       });
 
-      clearInterval(progressInterval);
-      setProgress(100);
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || `Upload failed (${res.status})`);
+      const presignBody = await presignRes.json().catch(() => ({}));
+      if (!presignRes.ok) {
+        throw new Error(presignBody.error || `Could not authorize upload (${presignRes.status}).`);
       }
 
+      const { uploadUrl, uploadToken, objectKey, contentType, reg_code: verifiedRegCode } = presignBody as {
+        uploadUrl: string;
+        uploadToken: string;
+        objectKey: string;
+        contentType: string;
+        reg_code: string;
+      };
+
+      // 2. PUT raw file directly to Filebase using signed URL with real progress
+      setProgress(4);
+      setUploadStage('Uploading directly to storage…');
+      await putFileDirect(uploadUrl, selectedFile, contentType);
+
+      // 3. Finalize submission in Supabase (server verifies Filebase object & saves metadata)
+      setProgress(96);
+      setUploadStage('Verifying uploaded file & saving submission…');
+
+      const finalizeRes = await fetch('/api/submissions/finalize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadToken,
+          reg_code: verifiedRegCode || normalizedCode,
+          objectKey,
+        }),
+      });
+
+      const finalizeBody = await finalizeRes.json().catch(() => ({}));
+      if (!finalizeRes.ok) {
+        throw new Error(finalizeBody.error || `Submission finalization failed (${finalizeRes.status}).`);
+      }
+
+      setProgress(100);
+      setSubmittedRegCode(finalizeBody.reg_code || verifiedRegCode || normalizedCode);
       setStatus('success');
     } catch (err: unknown) {
-      clearInterval(progressInterval);
       setProgress(0);
+      setUploadStage('');
       setServerError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
       setStatus('error');
     }
   };
 
   const resetForm = () => {
+    if (xhrRef.current) {
+      xhrRef.current.abort();
+      xhrRef.current = null;
+    }
     setRegCode('');
+    setSubmittedRegCode('');
     setFile(null);
     setStatus('idle');
     setProgress(0);
+    setUploadStage('');
     setErrors({});
     setServerError('');
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -197,7 +299,7 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
         >
           <span style={{ fontSize: '13px', color: '#6a594d' }}>Registration Code:</span>
           <span style={{ fontSize: '18px', fontWeight: 600, letterSpacing: '0.04em', color: 'var(--ink)' }}>
-            {regCode.trim()}
+            {submittedRegCode || regCode.trim()}
           </span>
         </div>
         <div style={{ marginTop: '28px' }}>
@@ -370,9 +472,9 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
         {/* Upload progress */}
         {status === 'uploading' && (
           <div style={{ marginTop: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#6a594d', marginBottom: '6px' }}>
-              <span>Uploading…</span>
-              <span>{Math.round(progress)}%</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#6a594d', marginBottom: '6px', gap: '8px' }}>
+              <span>{uploadStage || 'Uploading…'}</span>
+              <span style={{ flexShrink: 0 }}>{Math.round(progress)}%</span>
             </div>
             <div style={{ height: '6px', borderRadius: '3px', background: 'var(--tint, #f5f0eb)', overflow: 'hidden' }}>
               <div
@@ -381,7 +483,7 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
                   width: `${Math.min(progress, 100)}%`,
                   borderRadius: '3px',
                   background: 'var(--accent, #c8553d)',
-                  transition: 'width 0.3s ease',
+                  transition: 'width 0.15s ease',
                 }}
               />
             </div>

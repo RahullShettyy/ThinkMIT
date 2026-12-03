@@ -1,9 +1,15 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import crypto from 'crypto';
 
 // Constants
-export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
+export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MiB
 export const ALLOWED_EXTENSIONS = ['.ppt', '.pptx', '.pdf'] as const;
 export const ALLOWED_MIME_TYPES = [
   'application/pdf',
@@ -16,6 +22,13 @@ export const ALLOWED_MIME_TYPES = [
   'application/x-pdf',
   'application/octet-stream', // Fallback browsers sometimes send
 ];
+export const ALLOWED_STORED_MIME_TYPES = ALLOWED_MIME_TYPES.filter(
+  (mime) => mime !== 'application/octet-stream'
+);
+
+export function getFilebaseBucket(): string {
+  return process.env.FILEBASE_BUCKET?.trim() || 'thinkmit-upload';
+}
 
 let s3ClientInstance: S3Client | null = null;
 
@@ -87,7 +100,9 @@ export function sanitizeFilename(filename: string): string {
 }
 
 export function validateFileMetadata(filename: string, contentType: string, size?: number) {
-  const ext = ('.' + filename.split('.').pop()?.toLowerCase()) as string;
+  const cleanTrimmed = (filename || '').trim();
+  const dotIdx = cleanTrimmed.lastIndexOf('.');
+  const ext = dotIdx !== -1 ? cleanTrimmed.substring(dotIdx).toLowerCase() : '';
   if (!ALLOWED_EXTENSIONS.includes(ext as typeof ALLOWED_EXTENSIONS[number])) {
     return {
       valid: false,
@@ -95,11 +110,19 @@ export function validateFileMetadata(filename: string, contentType: string, size
     };
   }
 
-  if (size !== undefined && (size <= 0 || size > MAX_FILE_SIZE_BYTES)) {
-    return {
-      valid: false,
-      error: `File exceeds maximum allowed size of 25 MB (${(size / (1024 * 1024)).toFixed(1)} MB).`,
-    };
+  if (size !== undefined) {
+    if (!Number.isFinite(size) || size <= 0) {
+      return {
+        valid: false,
+        error: 'File size must be greater than 0 bytes.',
+      };
+    }
+    if (size > MAX_FILE_SIZE_BYTES) {
+      return {
+        valid: false,
+        error: `File exceeds maximum allowed size of 25 MB (${(size / (1024 * 1024)).toFixed(1)} MB).`,
+      };
+    }
   }
 
   // Normalize / validate MIME
@@ -194,4 +217,107 @@ export async function generatePresignedDownloadUrl(objectKey: string, expiresIn 
     downloadUrl,
     expiresIn,
   };
+}
+
+export async function generateSubmissionPresignedUploadUrl({
+  regCode,
+  filename,
+  contentType,
+  size,
+  expiresIn = 300,
+  bucket = getFilebaseBucket(),
+  s3Client,
+}: {
+  regCode: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  expiresIn?: number;
+  bucket?: string;
+  s3Client?: S3Client;
+}) {
+  const validation = validateFileMetadata(filename, contentType, size);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+
+  const s3 = s3Client || getFilebaseClient();
+  const cleanName = sanitizeFilename(filename);
+  const timestamp = Date.now();
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const objectKey = `submissions/${regCode}/${timestamp}-${nonce}-${cleanName}`;
+  const signedContentType = getCanonicalMimeType(filename, contentType);
+
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: objectKey,
+    ContentType: signedContentType,
+  });
+
+  // Short-lived presigned PUT URL; sign only content-type and host for browser CORS compatibility
+  const uploadUrl = await getSignedUrl(s3, command, {
+    expiresIn,
+    signableHeaders: new Set(['content-type', 'host']),
+  });
+
+  return {
+    uploadUrl,
+    bucket,
+    objectKey,
+    filename: cleanName,
+    size,
+    contentType: signedContentType,
+    expiresIn,
+  };
+}
+
+export interface FilebaseObjectHead {
+  size: number | null;
+  contentType: string | null;
+  eTag: string | null;
+}
+
+export async function headFilebaseObject(
+  objectKey: string,
+  bucket = getFilebaseBucket(),
+  s3Client?: S3Client
+): Promise<FilebaseObjectHead | null> {
+  const s3 = s3Client || getFilebaseClient();
+  try {
+    const res = await s3.send(
+      new HeadObjectCommand({
+        Bucket: bucket,
+        Key: objectKey,
+      })
+    );
+    return {
+      size: typeof res.ContentLength === 'number' ? res.ContentLength : null,
+      contentType: res.ContentType ?? null,
+      eTag: res.ETag ?? null,
+    };
+  } catch (err: unknown) {
+    const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+    const name = (err as { name?: string })?.name;
+    if (status === 404 || name === 'NotFound' || name === 'NoSuchKey') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function deleteFilebaseObject(
+  objectKey: string,
+  bucket = getFilebaseBucket(),
+  s3Client?: S3Client
+): Promise<void> {
+  if (!objectKey || !objectKey.startsWith('submissions/')) {
+    throw new Error('Refusing to delete object outside submissions/ prefix');
+  }
+  const s3 = s3Client || getFilebaseClient();
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: objectKey,
+    })
+  );
 }
