@@ -118,6 +118,11 @@ export interface SubmissionDbTeam {
   reg_code: string;
 }
 
+export interface SubmissionTeamOption {
+  reg_code: string;
+  team_name: string;
+}
+
 export interface SubmissionDbRecord {
   reg_code: string;
   filebase_key: string;
@@ -127,6 +132,7 @@ export interface SubmissionDbRecord {
 }
 
 export interface SubmissionStore {
+  listTeams?(): Promise<{ data: SubmissionTeamOption[] | null; error: string | null }>;
   findTeamByRegCode(regCode: string): Promise<{ data: SubmissionDbTeam | null; error: string | null }>;
   findSubmissionByRegCode(
     regCode: string
@@ -184,6 +190,18 @@ export function createSupabaseSubmissionStore(): SubmissionStore | null {
   if (!supabase) return null;
 
   return {
+    async listTeams() {
+      const { data, error } = await supabase
+        .from('teams')
+        .select('reg_code, team_name')
+        .order('reg_code', { ascending: true });
+
+      if (error) {
+        return { data: null, error: error.message };
+      }
+      return { data: (data || []) as SubmissionTeamOption[], error: null };
+    },
+
     async findTeamByRegCode(regCode: string) {
       const { data, error } = await supabase
         .from('teams')
@@ -621,5 +639,43 @@ export async function finalizeSubmission(
       file_size_bytes: actualSize,
       content_type: actualContentType,
     },
+  };
+}
+
+function compareRegCodes(a: string, b: string): number {
+  const numA = a.match(/-(\d+)$/);
+  const numB = b.match(/-(\d+)$/);
+  if (numA && numB) {
+    const diff = Number(numA[1]) - Number(numB[1]);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
+}
+
+export async function listSubmissionTeams(
+  deps: SubmissionServiceDeps = {}
+): Promise<ServiceResult<{ teams: SubmissionTeamOption[] }>> {
+  const store = deps.store === undefined ? createSupabaseSubmissionStore() : deps.store;
+  if (!store || !store.listTeams) {
+    return { ok: false, status: 500, error: 'Database unavailable' };
+  }
+
+  const { data, error } = await store.listTeams();
+  if (error) {
+    return { ok: false, status: 500, error: 'Failed to load registered teams.' };
+  }
+
+  const teams = (data || [])
+    .filter((t) => Boolean(t?.reg_code && t?.team_name))
+    .map((t) => ({
+      reg_code: normalizeRegCode(String(t.reg_code)),
+      team_name: String(t.team_name).trim(),
+    }))
+    .sort((a, b) => compareRegCodes(a.reg_code, b.reg_code));
+
+  return {
+    ok: true,
+    status: 200,
+    data: { teams },
   };
 }

@@ -24,9 +24,24 @@ function parseS3ErrorMessage(responseText: string): string | null {
   return match?.[1]?.trim() || null;
 }
 
-export default function SubmissionForm({ deadlineText }: { deadlineText?: string } = {}) {
+export interface TeamOption {
+  reg_code: string;
+  team_name: string;
+}
+
+export default function SubmissionForm({
+  deadlineText,
+  initialTeams = [],
+}: {
+  deadlineText?: string;
+  initialTeams?: TeamOption[];
+} = {}) {
+  const [teams, setTeams] = useState<TeamOption[]>(initialTeams);
+  const [teamsLoading, setTeamsLoading] = useState<boolean>(initialTeams.length === 0);
+  const [teamsError, setTeamsError] = useState<string>('');
   const [regCode, setRegCode] = useState('');
   const [submittedRegCode, setSubmittedRegCode] = useState('');
+  const [submittedTeamName, setSubmittedTeamName] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [status, setStatus] = useState<FormStatus>('idle');
   const [progress, setProgress] = useState(0);
@@ -36,21 +51,90 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const statusRef = useRef<FormStatus>(status);
+  const regCodeRef = useRef<string>(regCode);
+  const lastFetchedAtRef = useRef<number>(0);
+
+  statusRef.current = status;
+  regCodeRef.current = regCode;
+
+  const fetchTeams = useCallback(async (opts?: { force?: boolean }) => {
+    if (statusRef.current === 'uploading') return;
+    const now = Date.now();
+    if (!opts?.force && now - lastFetchedAtRef.current < 2000) return;
+    lastFetchedAtRef.current = now;
+
+    try {
+      const res = await fetch(`/api/submissions/teams?t=${now}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        throw new Error('Could not refresh team list.');
+      }
+      const data = (await res.json()) as { teams?: TeamOption[] };
+      if (Array.isArray(data.teams)) {
+        const nextTeams = data.teams;
+        setTeams(nextTeams);
+        setTeamsError('');
+
+        // If the currently selected team was removed from the DB, clear selection politely
+        const currentSelected = regCodeRef.current;
+        if (
+          currentSelected &&
+          statusRef.current !== 'success' &&
+          !nextTeams.some((t) => t.reg_code === currentSelected)
+        ) {
+          setRegCode('');
+          setErrors((prev) => ({
+            ...prev,
+            reg_code: 'The selected team is no longer available. Please choose your team again.',
+          }));
+        }
+      }
+    } catch {
+      setTeamsError('Unable to refresh team list automatically. Please reload if a new team is missing.');
+    } finally {
+      setTeamsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
+    fetchTeams({ force: true });
+
+    const handleFocus = () => {
+      void fetchTeams();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchTeams();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === 'visible' && statusRef.current !== 'uploading') {
+        void fetchTeams({ force: true });
+      }
+    }, 10000);
+
     return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(pollInterval);
       if (xhrRef.current) {
         xhrRef.current.abort();
         xhrRef.current = null;
       }
     };
-  }, []);
+  }, [fetchTeams]);
 
   const validateRegCode = (value: string): string | undefined => {
-    if (!value.trim()) return 'Registration code is required.';
+    if (!value.trim()) return 'Please select your team from the dropdown.';
     const normalized = value.trim().toUpperCase().replace(/\s+/g, '-').replace(/-+/g, '-');
     if (!/^[A-Za-z]+-\d{3,}$/.test(normalized) && !/^[A-Za-z]+\d{3,}$/.test(normalized)) {
-      return 'Invalid format. Expected pattern like TMIT-001 or TMIT 001.';
+      return 'Invalid team selection. Please choose a valid team.';
     }
     return undefined;
   };
@@ -224,7 +308,10 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
       }
 
       setProgress(100);
-      setSubmittedRegCode(finalizeBody.reg_code || verifiedRegCode || normalizedCode);
+      const finalRegCode = finalizeBody.reg_code || verifiedRegCode || normalizedCode;
+      const matchedTeam = teams.find((t) => t.reg_code === finalRegCode);
+      setSubmittedRegCode(finalRegCode);
+      setSubmittedTeamName(matchedTeam?.team_name || '');
       setStatus('success');
     } catch (err: unknown) {
       setProgress(0);
@@ -241,6 +328,7 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
     }
     setRegCode('');
     setSubmittedRegCode('');
+    setSubmittedTeamName('');
     setFile(null);
     setStatus('idle');
     setProgress(0);
@@ -248,6 +336,7 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
     setErrors({});
     setServerError('');
     if (fileInputRef.current) fileInputRef.current.value = '';
+    void fetchTeams({ force: true });
   };
 
   /* ── Success state ────────────────────────────────────────── */
@@ -295,11 +384,15 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
             border: '1px solid #bbf7d0',
             borderRadius: '10px',
             padding: '12px 20px',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
           }}
         >
-          <span style={{ fontSize: '13px', color: '#6a594d' }}>Registration Code:</span>
-          <span style={{ fontSize: '18px', fontWeight: 600, letterSpacing: '0.04em', color: 'var(--ink)' }}>
-            {submittedRegCode || regCode.trim()}
+          <span style={{ fontSize: '13px', color: '#6a594d' }}>Team:</span>
+          <span style={{ fontSize: '18px', fontWeight: 600, letterSpacing: '0.02em', color: 'var(--ink)' }}>
+            {submittedTeamName
+              ? `${submittedRegCode || regCode.trim()} - ${submittedTeamName}`
+              : submittedRegCode || regCode.trim()}
           </span>
         </div>
         <div style={{ marginTop: '28px' }}>
@@ -336,15 +429,13 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
       )}
 
       <form onSubmit={handleSubmit} className="form-card" noValidate style={{ borderRadius: '16px' }}>
-        {/* Registration Code */}
+        {/* Team Dropdown */}
         <div className={`form-group ${errors.reg_code ? 'has-error' : ''}`}>
           <label htmlFor="reg_code" style={{ fontSize: '12px', textTransform: 'uppercase', letterSpacing: '.08em', color: '#6a594d', display: 'block', marginBottom: '6px' }}>
-            Team Registration Code
+            Select Your Team
           </label>
-          <input
+          <select
             id="reg_code"
-            type="text"
-            placeholder="e.g. TMIT-001"
             value={regCode}
             onChange={(e) => {
               setRegCode(e.target.value);
@@ -352,11 +443,29 @@ export default function SubmissionForm({ deadlineText }: { deadlineText?: string
                 setErrors((prev) => ({ ...prev, reg_code: validateRegCode(e.target.value) }));
               }
             }}
+            onFocus={() => void fetchTeams()}
             onBlur={() => setErrors((prev) => ({ ...prev, reg_code: validateRegCode(regCode) }))}
             disabled={isDisabled}
-            autoComplete="off"
-            style={{ fontSize: '15px' }}
-          />
+            style={{ fontSize: '15px', cursor: isDisabled ? 'not-allowed' : 'pointer' }}
+          >
+            <option value="">
+              {teamsLoading && teams.length === 0
+                ? 'Loading registered teams…'
+                : teams.length === 0
+                ? 'No registered teams found yet'
+                : 'Select your team (e.g. TMIT-001 - Team Name)'}
+            </option>
+            {teams.map((team) => (
+              <option key={team.reg_code} value={team.reg_code}>
+                {team.reg_code} - {team.team_name}
+              </option>
+            ))}
+          </select>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '11.5px', color: '#8a7a6e' }}>
+              {teamsError || 'Team list updates automatically when registrations are added or updated.'}
+            </span>
+          </div>
           {errors.reg_code && <div className="field-error">{errors.reg_code}</div>}
         </div>
 

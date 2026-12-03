@@ -8,6 +8,7 @@ import {
 } from '@/lib/filebase-server';
 import {
   finalizeSubmission,
+  listSubmissionTeams,
   requestSubmissionUploadUrl,
   type SubmissionDbRecord,
   type SubmissionServiceDeps,
@@ -32,9 +33,9 @@ function createFakeEnvironment(options?: {
   forceInsertError?: { message: string; code?: string } | null;
   forceObjectLookupError?: string | null;
 }) {
-  const teams = new Map<string, { id: string; reg_code: string }>([
-    ['TMIT-001', { id: 'team-uuid-1', reg_code: 'TMIT-001' }],
-    ['TMIT-002', { id: 'team-uuid-2', reg_code: 'TMIT-002' }],
+  const teams = new Map<string, { id: string; reg_code: string; team_name: string }>([
+    ['TMIT-001', { id: 'team-uuid-1', reg_code: 'TMIT-001', team_name: 'Superman' }],
+    ['TMIT-002', { id: 'team-uuid-2', reg_code: 'TMIT-002', team_name: 'Campus Builders' }],
   ]);
 
   const submissionsByRegCode = new Map<string, SubmissionDbRecord & { id: string }>();
@@ -61,6 +62,15 @@ function createFakeEnvironment(options?: {
   });
 
   const store: SubmissionStore = {
+    async listTeams() {
+      return {
+        data: Array.from(teams.values()).map((t) => ({
+          reg_code: t.reg_code,
+          team_name: t.team_name,
+        })),
+        error: null,
+      };
+    },
     async findTeamByRegCode(regCode) {
       return { data: teams.get(regCode) || null, error: null };
     },
@@ -139,6 +149,7 @@ function createFakeEnvironment(options?: {
 
   return {
     deps,
+    teams,
     s3Objects,
     deletedKeys,
     submissionsByRegCode,
@@ -592,6 +603,50 @@ async function runTests() {
     assert.equal(badFinalizeRes.status, 400);
 
     console.log('✓ 6. API route handlers validate JSON payloads cleanly');
+  }
+
+  // 7. Team dropdown list reflects added/altered/deleted teams and sorts numerically
+  {
+    const env = createFakeEnvironment();
+    env.teams.set('TMIT-1000', { id: 'team-1000', reg_code: 'TMIT-1000', team_name: 'Millennium' });
+    env.teams.set('TMIT-010', { id: 'team-10', reg_code: 'TMIT-010', team_name: 'Deca' });
+
+    const initialList = await listSubmissionTeams(env.deps);
+    assert.equal(initialList.ok, true);
+    if (!initialList.ok) throw new Error('unreachable');
+    assert.deepEqual(
+      initialList.data.teams.map((t) => `${t.reg_code} - ${t.team_name}`),
+      [
+        'TMIT-001 - Superman',
+        'TMIT-002 - Campus Builders',
+        'TMIT-010 - Deca',
+        'TMIT-1000 - Millennium',
+      ]
+    );
+
+    // Alter team name and delete TMIT-002
+    env.teams.set('TMIT-001', { id: 'team-uuid-1', reg_code: 'TMIT-001', team_name: 'Superman Prime' });
+    env.teams.delete('TMIT-002');
+    env.teams.set('TMIT-003', { id: 'team-3', reg_code: 'TMIT-003', team_name: 'Green Sparks' });
+
+    const updatedList = await listSubmissionTeams(env.deps);
+    assert.equal(updatedList.ok, true);
+    if (!updatedList.ok) throw new Error('unreachable');
+    assert.deepEqual(
+      updatedList.data.teams.map((t) => `${t.reg_code} - ${t.team_name}`),
+      [
+        'TMIT-001 - Superman Prime',
+        'TMIT-003 - Green Sparks',
+        'TMIT-010 - Deca',
+        'TMIT-1000 - Millennium',
+      ]
+    );
+    // Ensure only reg_code and team_name keys are exposed
+    for (const item of updatedList.data.teams) {
+      assert.deepEqual(Object.keys(item).sort(), ['reg_code', 'team_name']);
+    }
+
+    console.log('✓ 7. Team dropdown list reflects added/altered/deleted teams and sorts numerically');
   }
 
   console.log('\nAll direct-upload submissions tests passed!');

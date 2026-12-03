@@ -1,8 +1,12 @@
 import React from 'react';
 import { getContent } from '@/lib/content';
+import { listSubmissionTeams } from '@/lib/submissions-service';
 import Nav from '@/components/Nav';
 import Footer from '@/components/Footer';
 import SubmissionForm from '@/components/SubmissionForm';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export const metadata = {
   title: 'Submit PPT — THINK MIT',
@@ -10,7 +14,11 @@ export const metadata = {
 };
 
 export default async function SubmissionsPage() {
-  const content = await getContent();
+  const [content, teamsRes] = await Promise.all([
+    getContent(),
+    listSubmissionTeams().catch(() => null),
+  ]);
+  const initialTeams = teamsRes?.ok ? teamsRes.data.teams : [];
   const subsConfig = content.submissions || {
     isOpen: true,
     deadline: null,
@@ -44,7 +52,7 @@ export default async function SubmissionsPage() {
               Submit Your Pitch Deck
             </h1>
             <p className="lead rv" style={{ '--d': 2 } as React.CSSProperties}>
-              Upload your team&apos;s presentation file. Enter your registration code to link the submission to your team.
+              Upload your team&apos;s presentation file. Select your team below to link the submission.
             </p>
 
             {deadlineDisplay && (
@@ -115,7 +123,7 @@ export default async function SubmissionsPage() {
               </p>
             </div>
           ) : (
-            <SubmissionForm deadlineText={deadlineDisplay} />
+            <SubmissionForm deadlineText={deadlineDisplay} initialTeams={initialTeams} />
           )}
         </div>
       </main>
