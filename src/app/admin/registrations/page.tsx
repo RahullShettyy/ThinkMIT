@@ -31,6 +31,59 @@ interface Team {
   members: Member[];
 }
 
+interface ManualMemberInput {
+  name: string;
+  usn: string;
+  email: string;
+  phone: string;
+  role_key: string;
+  programme: string;
+  year: string;
+  department: string;
+}
+
+interface ManualTeamInput {
+  team_name: string;
+  track_key: string;
+  members: [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+  idea_title: string;
+  problem: string;
+  solution: string;
+  uniqueness: string;
+  impact: string;
+  consent: boolean;
+}
+
+function createInitialManualTeam(): ManualTeamInput {
+  const defaultProg = siteData.form.programmeOptions[0] || 'UG – 1st Year';
+  const role1 = siteData.roles[0]?.key || 'business';
+  const role2 = siteData.roles[1]?.key || 'innovation';
+  const role3 = siteData.roles[2]?.key || 'technical';
+
+  const makeMember = (roleKey: string): ManualMemberInput => ({
+    name: '',
+    usn: '',
+    email: '',
+    phone: '',
+    role_key: roleKey,
+    programme: defaultProg,
+    year: '',
+    department: '',
+  });
+
+  return {
+    team_name: '',
+    track_key: siteData.tracks[0]?.key || 'waste-to-wealth',
+    members: [makeMember(role1), makeMember(role2), makeMember(role3)],
+    idea_title: '',
+    problem: '',
+    solution: '',
+    uniqueness: '',
+    impact: '',
+    consent: true,
+  };
+}
+
 export default function RegistrationsAdminPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,19 +107,11 @@ export default function RegistrationsAdminPage() {
 
   // Add Team Modal
   const [showAddModal, setShowAddModal] = useState(false);
-  const [newTeam, setNewTeam] = useState({
-    teamName: '',
-    trackKey: siteData.tracks[0]?.key || 'waste-to-wealth',
-    ideaTitle: '',
-    ideaAbstract: '',
-    members: [
-      { name: '', usn: '', email: '', phone: '', programme: 'BE', branch: 'CSE', semester: 5, role: 'technical', isLeader: true },
-      { name: '', usn: '', email: '', phone: '', programme: 'BE', branch: 'ECE', semester: 5, role: 'business', isLeader: false },
-      { name: '', usn: '', email: '', phone: '', programme: 'BE', branch: 'ME', semester: 5, role: 'innovation', isLeader: false },
-    ],
-  });
+  const [newTeam, setNewTeam] = useState<ManualTeamInput>(() => createInitialManualTeam());
   const [addError, setAddError] = useState('');
+  const [addFieldErrors, setAddFieldErrors] = useState<Record<string, string>>({});
   const [isAdding, setIsAdding] = useState(false);
+  const addModalScrollRef = React.useRef<HTMLDivElement>(null);
 
   const fetchTeams = useCallback(async () => {
     try {
@@ -159,31 +204,56 @@ export default function RegistrationsAdminPage() {
     }
   };
 
+  // Role auto-swap helper for manual registration
+  const handleManualRoleSelect = (memberIndex: number, newRoleKey: string) => {
+    setNewTeam((prev) => {
+      const currentMembers = [...prev.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+      const otherMemberIndex = currentMembers.findIndex(
+        (m, idx) => idx !== memberIndex && m.role_key === newRoleKey
+      );
+
+      if (otherMemberIndex !== -1) {
+        const prevRole = currentMembers[memberIndex].role_key;
+        currentMembers[memberIndex] = { ...currentMembers[memberIndex], role_key: newRoleKey };
+        currentMembers[otherMemberIndex] = { ...currentMembers[otherMemberIndex], role_key: prevRole };
+      } else {
+        currentMembers[memberIndex] = { ...currentMembers[memberIndex], role_key: newRoleKey };
+      }
+
+      return { ...prev, members: currentMembers };
+    });
+  };
+
   // Manual Add Team
   const handleAddTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddError('');
+    setAddFieldErrors({});
     setIsAdding(true);
     try {
       const res = await fetch('/api/admin/teams', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...newTeam,
-          agreedToRules: true,
-          honeypot: '',
-        }),
+        body: JSON.stringify(newTeam),
       });
 
       const data = await res.json();
       if (!res.ok) {
+        if (data.details && typeof data.details === 'object') {
+          setAddFieldErrors(data.details as Record<string, string>);
+        } else if (data.field) {
+          setAddFieldErrors({ [data.field]: data.error || 'Invalid value' });
+        }
         throw new Error(data.error || 'Failed to add team');
       }
 
       setShowAddModal(false);
+      setNewTeam(createInitialManualTeam());
+      setAddFieldErrors({});
       await fetchTeams();
     } catch (err: any) {
       setAddError(err.message || 'Could not register team');
+      addModalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsAdding(false);
     }
@@ -530,129 +600,355 @@ export default function RegistrationsAdminPage() {
       {/* Manual Add Team Modal */}
       {showAddModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'grid', placeItems: 'center', zIndex: 1000, padding: '20px' }}>
-          <div className="card" style={{ maxWidth: '640px', width: '100%', maxHeight: '90vh', overflowY: 'auto', padding: '32px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <h2 style={{ fontSize: '18px', fontWeight: 600 }}>Add Team Manually</h2>
+          <div
+            ref={addModalScrollRef}
+            className="card"
+            style={{ maxWidth: '820px', width: '100%', maxHeight: '90vh', overflowY: 'auto', padding: '28px 32px' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', paddingBottom: '12px', borderBottom: '1px solid var(--tint)' }}>
+              <div>
+                <h2 style={{ fontSize: '20px', fontWeight: 600, color: 'var(--ink)' }}>Add Team Manually</h2>
+                <p style={{ fontSize: '12.5px', color: '#6a594d', marginTop: '2px' }}>
+                  Includes all 4 participant registration sections (Team &amp; Domain, Team Members, Your Idea, Confirmation).
+                </p>
+              </div>
               <button
-                onClick={() => setShowAddModal(false)}
-                style={{ background: 'transparent', border: 'none', fontSize: '20px', cursor: 'pointer' }}
+                type="button"
+                onClick={() => {
+                  setShowAddModal(false);
+                  setAddError('');
+                  setAddFieldErrors({});
+                }}
+                style={{ background: 'transparent', border: 'none', fontSize: '20px', cursor: 'pointer', padding: '4px 8px' }}
+                aria-label="Close modal"
               >
                 ✕
               </button>
             </div>
 
             {addError && (
-              <div style={{ padding: '12px', background: '#fff5f5', color: '#c53030', borderRadius: '8px', marginBottom: '16px', fontSize: '13px' }}>
-                {addError}
+              <div style={{ padding: '12px 14px', background: '#fff5f5', border: '1px solid #feb2b2', color: '#c53030', borderRadius: '8px', marginBottom: '18px', fontSize: '13px' }}>
+                <strong>Error:</strong> {addError}
               </div>
             )}
 
             <form onSubmit={handleAddTeam}>
-              <div className="form-group">
-                <label>Team Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={newTeam.teamName}
-                  onChange={(e) => setNewTeam({ ...newTeam, teamName: e.target.value })}
-                />
-              </div>
+              {/* SECTION 1: Team & Domain */}
+              <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--tint)', background: 'rgba(255,255,255,0.45)', marginBottom: '20px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)', marginBottom: '14px' }}>
+                  1. Team Name &amp; Domain of Interest
+                </h3>
 
-              <div className="form-group" style={{ marginTop: '14px' }}>
-                <label>Domain *</label>
-                <select
-                  value={newTeam.trackKey}
-                  onChange={(e) => setNewTeam({ ...newTeam, trackKey: e.target.value })}
-                  style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid var(--tint)', background: 'var(--surface)' }}
-                >
-                  {siteData.tracks.map((t) => (
-                    <option key={t.key} value={t.key}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="form-group" style={{ marginTop: '14px' }}>
-                <label>Idea Title *</label>
-                <input
-                  type="text"
-                  required
-                  value={newTeam.ideaTitle}
-                  onChange={(e) => setNewTeam({ ...newTeam, ideaTitle: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group" style={{ marginTop: '14px' }}>
-                <label>Idea Abstract *</label>
-                <textarea
-                  rows={3}
-                  required
-                  value={newTeam.ideaAbstract}
-                  onChange={(e) => setNewTeam({ ...newTeam, ideaAbstract: e.target.value })}
-                />
-              </div>
-
-              <h3 style={{ fontSize: '15px', fontWeight: 600, marginTop: '24px', marginBottom: '12px' }}>
-                Members (3 Required)
-              </h3>
-
-              {newTeam.members.map((m, idx) => (
-                <div key={idx} style={{ background: '#f8f5f0', padding: '14px', borderRadius: '10px', marginBottom: '12px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '8px' }}>
-                    {idx === 0 ? 'Team Leader' : `Member ${idx + 1}`} ({m.role})
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <input
-                      type="text"
-                      placeholder="Full Name"
-                      required
-                      value={m.name}
-                      onChange={(e) => {
-                        const copy = [...newTeam.members];
-                        copy[idx].name = e.target.value;
-                        setNewTeam({ ...newTeam, members: copy });
-                      }}
-                    />
-                    <input
-                      type="text"
-                      placeholder="USN (e.g. 4MT21CS001)"
-                      required
-                      value={m.usn}
-                      onChange={(e) => {
-                        const copy = [...newTeam.members];
-                        copy[idx].usn = e.target.value;
-                        setNewTeam({ ...newTeam, members: copy });
-                      }}
-                    />
-                    <input
-                      type="email"
-                      placeholder="Email"
-                      required
-                      value={m.email}
-                      onChange={(e) => {
-                        const copy = [...newTeam.members];
-                        copy[idx].email = e.target.value;
-                        setNewTeam({ ...newTeam, members: copy });
-                      }}
-                    />
-                    <input
-                      type="tel"
-                      placeholder="10-digit Phone"
-                      required
-                      value={m.phone}
-                      onChange={(e) => {
-                        const copy = [...newTeam.members];
-                        copy[idx].phone = e.target.value;
-                        setNewTeam({ ...newTeam, members: copy });
-                      }}
-                    />
-                  </div>
+                <div className={`form-group ${addFieldErrors.team_name ? 'has-error' : ''}`} style={{ marginBottom: '14px' }}>
+                  <label>{siteData.form.team.teamName.label} *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder={siteData.form.team.teamName.placeholder}
+                    value={newTeam.team_name}
+                    onChange={(e) => setNewTeam({ ...newTeam, team_name: e.target.value })}
+                  />
+                  {addFieldErrors.team_name && <div className="field-error">{addFieldErrors.team_name}</div>}
                 </div>
-              ))}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>
+                <div className={`form-group ${addFieldErrors.track_key ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                  <label>{siteData.form.team.track.label} *</label>
+                  <select
+                    value={newTeam.track_key}
+                    onChange={(e) => setNewTeam({ ...newTeam, track_key: e.target.value })}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid var(--tint)', background: 'var(--surface)' }}
+                  >
+                    {siteData.tracks.map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.name}{t.key === 'smart-campus' ? ' (Admin Override)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {addFieldErrors.track_key && <div className="field-error">{addFieldErrors.track_key}</div>}
+                </div>
+              </div>
+
+              {/* SECTION 2: Team Members (Exactly 3) */}
+              <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--tint)', background: 'rgba(255,255,255,0.45)', marginBottom: '20px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)', marginBottom: '6px' }}>
+                  2. Team Members (Exactly 3)
+                </h3>
+                <p style={{ fontSize: '12px', color: '#6a594d', marginBottom: '14px' }}>
+                  Member 1 is the Team Leader. Each member must hold one distinct presentation role (Business, Innovation, or Technical).
+                </p>
+
+                {newTeam.members.map((m, idx) => (
+                  <div key={idx} style={{ background: '#f8f5f0', border: '1px solid rgba(59,33,22,0.08)', padding: '16px', borderRadius: '12px', marginBottom: idx < 2 ? '14px' : 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                      <strong style={{ fontSize: '13.5px', color: 'var(--ink)' }}>
+                        {siteData.form.memberTitles[idx] || `Member ${idx + 1}`}
+                      </strong>
+                      {idx === 0 && (
+                        <span className="leader-pill" style={{ fontSize: '10px', padding: '3px 8px' }}>
+                          Team Leader
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
+                      <div className={`form-group ${addFieldErrors[`members.${idx}.name`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                        <label style={{ fontSize: '11px' }}>{siteData.form.member.name.label} *</label>
+                        <input
+                          type="text"
+                          placeholder={siteData.form.member.name.placeholder}
+                          required
+                          value={m.name}
+                          onChange={(e) => {
+                            const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                            copy[idx] = { ...copy[idx], name: e.target.value };
+                            setNewTeam({ ...newTeam, members: copy });
+                          }}
+                        />
+                        {addFieldErrors[`members.${idx}.name`] && <div className="field-error">{addFieldErrors[`members.${idx}.name`]}</div>}
+                      </div>
+
+                      <div className={`form-group ${addFieldErrors[`members.${idx}.usn`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                        <label style={{ fontSize: '11px' }}>{siteData.form.member.usn.label} *</label>
+                        <input
+                          type="text"
+                          placeholder={siteData.form.member.usn.placeholder}
+                          required
+                          maxLength={m.usn.trim().toUpperCase().startsWith('4MH') ? 10 : 12}
+                          value={m.usn}
+                          onChange={(e) => {
+                            const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                            copy[idx] = { ...copy[idx], usn: e.target.value.toUpperCase() };
+                            setNewTeam({ ...newTeam, members: copy });
+                          }}
+                        />
+                        {addFieldErrors[`members.${idx}.usn`] && <div className="field-error">{addFieldErrors[`members.${idx}.usn`]}</div>}
+                      </div>
+
+                      <div className={`form-group ${addFieldErrors[`members.${idx}.email`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                        <label style={{ fontSize: '11px' }}>{siteData.form.member.email.label} *</label>
+                        <input
+                          type="email"
+                          placeholder={siteData.form.member.email.placeholder}
+                          required
+                          value={m.email}
+                          onChange={(e) => {
+                            const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                            copy[idx] = { ...copy[idx], email: e.target.value.toLowerCase() };
+                            setNewTeam({ ...newTeam, members: copy });
+                          }}
+                        />
+                        {addFieldErrors[`members.${idx}.email`] && <div className="field-error">{addFieldErrors[`members.${idx}.email`]}</div>}
+                      </div>
+
+                      <div className={`form-group ${addFieldErrors[`members.${idx}.phone`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                        <label style={{ fontSize: '11px' }}>{siteData.form.member.phone.label} *</label>
+                        <input
+                          type="tel"
+                          placeholder={siteData.form.member.phone.placeholder}
+                          required
+                          value={m.phone}
+                          onChange={(e) => {
+                            const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                            copy[idx] = { ...copy[idx], phone: e.target.value };
+                            setNewTeam({ ...newTeam, members: copy });
+                          }}
+                        />
+                        {addFieldErrors[`members.${idx}.phone`] && <div className="field-error">{addFieldErrors[`members.${idx}.phone`]}</div>}
+                      </div>
+
+                      {siteData.form.member.programme?.enabled && (
+                        <div className={`form-group ${addFieldErrors[`members.${idx}.programme`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '11px' }}>{siteData.form.member.programme.label} *</label>
+                          <select
+                            value={m.programme}
+                            onChange={(e) => {
+                              const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                              copy[idx] = { ...copy[idx], programme: e.target.value };
+                              setNewTeam({ ...newTeam, members: copy });
+                            }}
+                          >
+                            {siteData.form.programmeOptions.map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                          {addFieldErrors[`members.${idx}.programme`] && <div className="field-error">{addFieldErrors[`members.${idx}.programme`]}</div>}
+                        </div>
+                      )}
+
+                      {siteData.form.member.year?.enabled && (
+                        <div className={`form-group ${addFieldErrors[`members.${idx}.year`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '11px' }}>{siteData.form.member.year.label} *</label>
+                          <input
+                            type="text"
+                            placeholder={siteData.form.member.year.placeholder}
+                            required
+                            value={m.year}
+                            onChange={(e) => {
+                              const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                              copy[idx] = { ...copy[idx], year: e.target.value };
+                              setNewTeam({ ...newTeam, members: copy });
+                            }}
+                          />
+                          {addFieldErrors[`members.${idx}.year`] && <div className="field-error">{addFieldErrors[`members.${idx}.year`]}</div>}
+                        </div>
+                      )}
+
+                      {siteData.form.member.department?.enabled && (
+                        <div className={`form-group ${addFieldErrors[`members.${idx}.department`] ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                          <label style={{ fontSize: '11px' }}>{siteData.form.member.department.label} *</label>
+                          <input
+                            type="text"
+                            placeholder={siteData.form.member.department.placeholder}
+                            required
+                            value={m.department}
+                            onChange={(e) => {
+                              const copy = [...newTeam.members] as [ManualMemberInput, ManualMemberInput, ManualMemberInput];
+                              copy[idx] = { ...copy[idx], department: e.target.value };
+                              setNewTeam({ ...newTeam, members: copy });
+                            }}
+                          />
+                          {addFieldErrors[`members.${idx}.department`] && <div className="field-error">{addFieldErrors[`members.${idx}.department`]}</div>}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ marginTop: '12px' }}>
+                      <label style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '.06em', color: '#6a594d', display: 'block', marginBottom: '6px' }}>
+                        {siteData.form.member.role.label} (Select 1 of 3 Roles) *
+                      </label>
+                      <div className="stream-pills">
+                        {siteData.roles.map((r) => {
+                          const isSelected = m.role_key === r.key;
+                          return (
+                            <button
+                              key={r.key}
+                              type="button"
+                              className={`stream-pill ${isSelected ? 'active' : ''}`}
+                              onClick={() => handleManualRoleSelect(idx, r.key)}
+                            >
+                              {r.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {addFieldErrors[`members.${idx}.role_key`] && <div className="field-error">{addFieldErrors[`members.${idx}.role_key`]}</div>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* SECTION 3: Your Campus Idea */}
+              <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--tint)', background: 'rgba(255,255,255,0.45)', marginBottom: '20px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)', marginBottom: '14px' }}>
+                  3. Your Campus Idea
+                </h3>
+
+                <div className={`form-group ${addFieldErrors.idea_title ? 'has-error' : ''}`} style={{ marginBottom: '14px' }}>
+                  <label>{siteData.form.idea.title.label} *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder={siteData.form.idea.title.placeholder}
+                    value={newTeam.idea_title}
+                    onChange={(e) => setNewTeam({ ...newTeam, idea_title: e.target.value })}
+                  />
+                  <div className={`char-count ${newTeam.idea_title.length > siteData.registration.ideaLimits.titleMax * 0.9 ? 'near-limit' : ''}`}>
+                    {newTeam.idea_title.length} / {siteData.registration.ideaLimits.titleMax}
+                  </div>
+                  {addFieldErrors.idea_title && <div className="field-error">{addFieldErrors.idea_title}</div>}
+                </div>
+
+                <div className={`form-group ${addFieldErrors.problem ? 'has-error' : ''}`} style={{ marginBottom: '14px' }}>
+                  <label>{siteData.form.idea.problem.label} *</label>
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder={siteData.form.idea.problem.placeholder}
+                    value={newTeam.problem}
+                    onChange={(e) => setNewTeam({ ...newTeam, problem: e.target.value })}
+                  />
+                  <div className={`char-count ${newTeam.problem.length > siteData.registration.ideaLimits.problemMax * 0.9 ? 'near-limit' : ''}`}>
+                    {newTeam.problem.length} / {siteData.registration.ideaLimits.problemMax}
+                  </div>
+                  {addFieldErrors.problem && <div className="field-error">{addFieldErrors.problem}</div>}
+                </div>
+
+                <div className={`form-group ${addFieldErrors.solution ? 'has-error' : ''}`} style={{ marginBottom: '14px' }}>
+                  <label>{siteData.form.idea.solution.label} *</label>
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder={siteData.form.idea.solution.placeholder}
+                    value={newTeam.solution}
+                    onChange={(e) => setNewTeam({ ...newTeam, solution: e.target.value })}
+                  />
+                  <div className={`char-count ${newTeam.solution.length > siteData.registration.ideaLimits.solutionMax * 0.9 ? 'near-limit' : ''}`}>
+                    {newTeam.solution.length} / {siteData.registration.ideaLimits.solutionMax}
+                  </div>
+                  {addFieldErrors.solution && <div className="field-error">{addFieldErrors.solution}</div>}
+                </div>
+
+                <div className={`form-group ${addFieldErrors.uniqueness ? 'has-error' : ''}`} style={{ marginBottom: '14px' }}>
+                  <label>{siteData.form.idea.uniqueness.label} *</label>
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder={siteData.form.idea.uniqueness.placeholder}
+                    value={newTeam.uniqueness}
+                    onChange={(e) => setNewTeam({ ...newTeam, uniqueness: e.target.value })}
+                  />
+                  <div className={`char-count ${newTeam.uniqueness.length > siteData.registration.ideaLimits.uniquenessMax * 0.9 ? 'near-limit' : ''}`}>
+                    {newTeam.uniqueness.length} / {siteData.registration.ideaLimits.uniquenessMax}
+                  </div>
+                  {addFieldErrors.uniqueness && <div className="field-error">{addFieldErrors.uniqueness}</div>}
+                </div>
+
+                <div className={`form-group ${addFieldErrors.impact ? 'has-error' : ''}`} style={{ marginBottom: 0 }}>
+                  <label>{siteData.form.idea.impact.label} *</label>
+                  <textarea
+                    rows={3}
+                    required
+                    placeholder={siteData.form.idea.impact.placeholder}
+                    value={newTeam.impact}
+                    onChange={(e) => setNewTeam({ ...newTeam, impact: e.target.value })}
+                  />
+                  <div className={`char-count ${newTeam.impact.length > siteData.registration.ideaLimits.impactMax * 0.9 ? 'near-limit' : ''}`}>
+                    {newTeam.impact.length} / {siteData.registration.ideaLimits.impactMax}
+                  </div>
+                  {addFieldErrors.impact && <div className="field-error">{addFieldErrors.impact}</div>}
+                </div>
+              </div>
+
+              {/* SECTION 4: Review & Confirmation */}
+              <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--tint)', background: 'rgba(255,255,255,0.45)', marginBottom: '20px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)', marginBottom: '10px' }}>
+                  4. Review &amp; Confirmation
+                </h3>
+                <div style={{ fontSize: '12.5px', color: '#5b4a3f', marginBottom: '12px', lineHeight: '1.5' }}>
+                  <strong>Team:</strong> {newTeam.team_name || '—'} &bull;{' '}
+                  <strong>Domain:</strong> {siteData.tracks.find((t) => t.key === newTeam.track_key)?.name || newTeam.track_key} &bull;{' '}
+                  <strong>Idea:</strong> {newTeam.idea_title || '—'}
+                </div>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', fontSize: '12.5px', color: '#5b4a3f', lineHeight: '1.5' }}>
+                  <input
+                    type="checkbox"
+                    checked={newTeam.consent}
+                    onChange={(e) => setNewTeam({ ...newTeam, consent: e.target.checked })}
+                    style={{ marginTop: '3px', width: '16px', height: '16px', flexShrink: 0 }}
+                  />
+                  <span>{siteData.registration.consentText}</span>
+                </label>
+                {addFieldErrors.consent && <div className="field-error">{addFieldErrors.consent}</div>}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--tint)' }}>
                 <button
                   type="button"
-                  onClick={() => setShowAddModal(false)}
+                  onClick={() => {
+                    setShowAddModal(false);
+                    setAddError('');
+                    setAddFieldErrors({});
+                  }}
                   style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid var(--tint)', background: 'transparent', cursor: 'pointer' }}
                 >
                   Cancel
@@ -661,7 +957,7 @@ export default function RegistrationsAdminPage() {
                   type="submit"
                   className="btn-dark"
                   disabled={isAdding}
-                  style={{ padding: '8px 20px' }}
+                  style={{ padding: '8px 22px' }}
                 >
                   {isAdding ? 'Adding...' : 'Save Team'}
                 </button>

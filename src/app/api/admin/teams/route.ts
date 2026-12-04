@@ -90,6 +90,11 @@ export async function GET(req: NextRequest) {
   }
 }
 
+function sanitizeText(str: string): string {
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+}
+
 // POST: Add team manually by admin
 export async function POST(req: NextRequest) {
   const auth = await requireAdminApi(req);
@@ -103,27 +108,97 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const content = await getContent();
-    const schema = buildRegistrationSchema(content);
+    const schema = buildRegistrationSchema(content, { allowBlockedTracks: true });
 
     const parseResult = schema.safeParse(body);
     if (!parseResult.success) {
+      const fieldErrors: Record<string, string> = {};
+      parseResult.error.errors.forEach((err) => {
+        const path = err.path.join('.');
+        fieldErrors[path] = err.message;
+      });
+      const firstError = parseResult.error.errors[0]?.message || 'Validation failed';
+
       return NextResponse.json(
-        { error: 'Validation failed', details: parseResult.error.format() },
+        {
+          error: firstError,
+          details: fieldErrors,
+        },
         { status: 400 }
       );
     }
 
     const validData = parseResult.data;
+    const sanitizedPayload = {
+      team_name: sanitizeText(validData.team_name),
+      track_key: validData.track_key,
+      idea_title: sanitizeText(validData.idea_title),
+      problem: sanitizeText(validData.problem),
+      solution: sanitizeText(validData.solution),
+      uniqueness: sanitizeText(validData.uniqueness),
+      impact: sanitizeText(validData.impact),
+      members: validData.members.map((m) => ({
+        name: sanitizeText(m.name),
+        usn: sanitizeText(m.usn).toUpperCase(),
+        email: sanitizeText(m.email).toLowerCase(),
+        phone: sanitizeText(m.phone),
+        role_key: m.role_key,
+        programme: m.programme ? sanitizeText(m.programme) : null,
+        year: m.year ? sanitizeText(m.year) : null,
+        department: m.department ? sanitizeText(m.department) : null,
+      })),
+    };
+
     const submissionKey = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const prefix = content.registration.regIdPrefix || 'TMIT';
 
     const { data: regCode, error: rpcError } = await supabase.rpc('register_team', {
-      payload: validData,
+      payload: sanitizedPayload,
       p_submission_key: submissionKey,
       p_prefix: prefix,
     });
 
     if (rpcError) {
+      const msg = rpcError.message || '';
+      if (msg.includes('teams_name_uq') || msg.toLowerCase().includes('team_name')) {
+        return NextResponse.json(
+          {
+            error: 'This team name is already taken. Please choose another name.',
+            field: 'team_name',
+          },
+          { status: 409 }
+        );
+      }
+      if (msg.includes('members_usn_uq') || msg.toLowerCase().includes('usn')) {
+        const usns = sanitizedPayload.members.map((m) => m.usn);
+        const { data: existing } = await supabase.from('members').select('usn').in('usn', usns);
+        let dupIndex = 0;
+        if (existing && existing.length > 0) {
+          dupIndex = usns.indexOf(existing[0].usn);
+        }
+        return NextResponse.json(
+          {
+            error: 'This USN is already registered with another team.',
+            field: `members.${dupIndex >= 0 ? dupIndex : 0}.usn`,
+          },
+          { status: 409 }
+        );
+      }
+      if (msg.includes('members_email_uq') || msg.toLowerCase().includes('email')) {
+        const emails = sanitizedPayload.members.map((m) => m.email);
+        const { data: existing } = await supabase.from('members').select('email').in('email', emails);
+        let dupIndex = 0;
+        if (existing && existing.length > 0) {
+          dupIndex = emails.indexOf(existing[0].email);
+        }
+        return NextResponse.json(
+          {
+            error: 'This email is already registered with another team.',
+            field: `members.${dupIndex >= 0 ? dupIndex : 0}.email`,
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json({ error: rpcError.message }, { status: 400 });
     }
 

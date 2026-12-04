@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import type { SiteContent } from './content';
 
-export function buildRegistrationSchema(content: SiteContent) {
+export function buildRegistrationSchema(
+  content: SiteContent,
+  options?: { allowBlockedTracks?: boolean }
+) {
   const { registration, form, roles, tracks } = content;
   const val = registration.validation;
   const limits = registration.ideaLimits;
@@ -87,7 +90,7 @@ export function buildRegistrationSchema(content: SiteContent) {
         .enum(trackKeys, {
           errorMap: () => ({ message: 'Please select a valid domain' }),
         })
-        .refine((key) => key !== 'smart-campus', {
+        .refine((key) => options?.allowBlockedTracks || key !== 'smart-campus', {
           message:
             'Smart Campus – Registration Update: Registrations for this domain have reached capacity. Please choose another domain or contact the coordinator at wa.me/8431909126.',
         }),
