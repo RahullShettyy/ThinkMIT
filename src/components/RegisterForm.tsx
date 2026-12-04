@@ -30,6 +30,8 @@ interface FormData {
 }
 
 const STORAGE_KEY = 'thinkmit-draft-v1';
+const BLOCKED_TRACK_KEY = 'smart-campus';
+const SMART_CAMPUS_WHATSAPP_URL = 'https://wa.me/918431909126';
 
 export default function RegisterForm({
   content,
@@ -39,6 +41,9 @@ export default function RegisterForm({
   const { registration, form, roles, tracks } = content;
   const regState = getRegistrationState(registration);
 
+  const defaultTrackKey = tracks.find((t) => t.key !== BLOCKED_TRACK_KEY)?.key || '';
+  const defaultTrackKeyRef = React.useRef(defaultTrackKey);
+  defaultTrackKeyRef.current = defaultTrackKey;
   const defaultRole1 = roles[0]?.key || 'business';
   const defaultRole2 = roles[1]?.key || 'innovation';
   const defaultRole3 = roles[2]?.key || 'technical';
@@ -56,7 +61,7 @@ export default function RegisterForm({
 
   const [formData, setFormData] = useState<FormData>({
     team_name: '',
-    track_key: tracks[0]?.key || '',
+    track_key: defaultTrackKey,
     members: [
       defaultMember(defaultRole1),
       defaultMember(defaultRole2),
@@ -80,6 +85,9 @@ export default function RegisterForm({
     return `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   });
   const [draftLoaded, setDraftLoaded] = useState(false);
+
+  // Modal state for Smart Campus capacity blocker
+  const [smartCampusModalOpen, setSmartCampusModalOpen] = useState(false);
 
   // Modal state for USNs outside the MIT Mysore formats
   const [usnAlertModal, setUsnAlertModal] = useState<{
@@ -110,10 +118,13 @@ export default function RegisterForm({
       if (e.key === 'Escape' && usnAlertModal?.isOpen) {
         closeUsnAlertModal();
       }
+      if (e.key === 'Escape' && smartCampusModalOpen) {
+        setSmartCampusModalOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [usnAlertModal, closeUsnAlertModal]);
+  }, [usnAlertModal, closeUsnAlertModal, smartCampusModalOpen]);
 
   const handleUsnBlur = (idx: number) => {
     const val = formData.members[idx].usn.trim().toUpperCase();
@@ -159,7 +170,11 @@ export default function RegisterForm({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.formData) {
-          setFormData(parsed.formData);
+          const restored = parsed.formData as FormData;
+          if (restored.track_key === BLOCKED_TRACK_KEY) {
+            restored.track_key = defaultTrackKeyRef.current;
+          }
+          setFormData(restored);
         }
         if (parsed.idempotencyKey) {
           setIdempotencyKey(parsed.idempotencyKey);
@@ -231,6 +246,10 @@ export default function RegisterForm({
       }
       if (!formData.track_key) {
         newErrors['track_key'] = 'Please select a domain';
+      } else if (formData.track_key === BLOCKED_TRACK_KEY) {
+        newErrors['track_key'] =
+          'Registrations for Smart Campus have reached capacity. Please choose another domain or contact the coordinator via WhatsApp.';
+        setSmartCampusModalOpen(true);
       }
     }
 
@@ -637,29 +656,88 @@ export default function RegisterForm({
               <div className="track-radio-group">
                 {tracks.map((t) => {
                   const isSelected = formData.track_key === t.key;
+                  const isBlockedTrack = t.key === BLOCKED_TRACK_KEY;
+                  const selectTrack = () => {
+                    setFormData({ ...formData, track_key: t.key });
+                    if (isBlockedTrack) {
+                      setSmartCampusModalOpen(true);
+                    } else {
+                      setErrors((prev) => {
+                        if (!prev.track_key) return prev;
+                        const next = { ...prev };
+                        delete next.track_key;
+                        return next;
+                      });
+                    }
+                  };
+
                   return (
                     <div
                       key={t.key}
                       className={`track-card ${isSelected ? 'selected' : ''}`}
-                      onClick={() => setFormData({ ...formData, track_key: t.key })}
+                      onClick={selectTrack}
                       role="radio"
                       aria-checked={isSelected}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === ' ' || e.key === 'Enter') {
-                          setFormData({ ...formData, track_key: t.key });
+                          e.preventDefault();
+                          selectTrack();
                         }
                       }}
+                      style={
+                        isBlockedTrack
+                          ? {
+                            borderColor: isSelected ? '#c8553d' : 'rgba(200, 85, 61, 0.28)',
+                            background: isSelected ? '#fff5f2' : 'rgba(255, 255, 255, 0.55)',
+                            ...(isSelected ? { boxShadow: '0 0 0 2px #c8553d' } : {}),
+                          }
+                          : undefined
+                      }
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                         <strong style={{ fontSize: '15px', color: 'var(--ink)' }}>{t.name}</strong>
-                        {isSelected && (
-                          <div style={{ width: '16px', height: '16px', borderRadius: '50%', background: '#3b2116', display: 'grid', placeItems: 'center' }}>
-                            <svg viewBox="0 0 24 24" width="10" height="10" stroke="#fff" strokeWidth="3" fill="none">
-                              <polyline points="20 6 9 17 4 12" />
-                            </svg>
-                          </div>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          {isBlockedTrack && (
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 600,
+                                textTransform: 'uppercase',
+                                letterSpacing: '.04em',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                background: 'rgba(200, 85, 61, 0.12)',
+                                color: '#b0412c',
+                              }}
+                            >
+                              Capacity Reached
+                            </span>
+                          )}
+                          {isSelected && (
+                            <div
+                              style={{
+                                width: '16px',
+                                height: '16px',
+                                borderRadius: '50%',
+                                background: isBlockedTrack ? '#c8553d' : '#3b2116',
+                                display: 'grid',
+                                placeItems: 'center',
+                              }}
+                            >
+                              <svg viewBox="0 0 24 24" width="10" height="10" stroke="#fff" strokeWidth="3" fill="none">
+                                {isBlockedTrack ? (
+                                  <>
+                                    <line x1="12" y1="7" x2="12" y2="13" />
+                                    <circle cx="12" cy="17" r="1" fill="#fff" stroke="none" />
+                                  </>
+                                ) : (
+                                  <polyline points="20 6 9 17 4 12" />
+                                )}
+                              </svg>
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <p style={{ fontSize: '12.5px', color: '#5b4a3f', marginTop: '6px', lineHeight: '1.4' }}>{t.description}</p>
                       {t.focus && (
@@ -671,6 +749,7 @@ export default function RegisterForm({
                   );
                 })}
               </div>
+
               {errors.track_key && <div className="field-error">{errors.track_key}</div>}
             </div>
           </div>
@@ -1098,6 +1177,192 @@ export default function RegisterForm({
           )}
         </div>
       </form>
+
+      {/* Smart Campus Capacity Modal */}
+      {smartCampusModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="smart-campus-modal-title"
+          aria-describedby="smart-campus-modal-desc"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(42, 26, 18, 0.7)',
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 99999,
+            padding: '16px',
+            animation: 'fadeIn 0.2s ease',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSmartCampusModalOpen(false);
+            }
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              background: '#fbf8f3',
+              border: '1.5px solid rgba(200, 85, 61, 0.3)',
+              borderRadius: '24px',
+              boxShadow: '0 24px 64px rgba(42, 26, 18, 0.35)',
+              padding: '30px 26px',
+              position: 'relative',
+              outline: 'none',
+              animation: 'slideUp 0.25s ease',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setSmartCampusModalOpen(false)}
+              aria-label="Close dialog"
+              style={{
+                position: 'absolute',
+                top: '18px',
+                right: '18px',
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                border: '1px solid rgba(59, 33, 22, 0.15)',
+                background: '#fff',
+                cursor: 'pointer',
+                display: 'grid',
+                placeItems: 'center',
+                color: '#6a594d',
+                fontSize: '18px',
+                lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+              <div
+                style={{
+                  width: '44px',
+                  height: '44px',
+                  borderRadius: '12px',
+                  background: 'rgba(200, 85, 61, 0.12)',
+                  border: '1px solid rgba(200, 85, 61, 0.25)',
+                  display: 'grid',
+                  placeItems: 'center',
+                  fontSize: '22px',
+                }}
+              >
+                📢
+              </div>
+              <div>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    letterSpacing: '.06em',
+                    textTransform: 'uppercase',
+                    color: '#b0412c',
+                    background: 'rgba(200, 85, 61, 0.1)',
+                    padding: '3px 10px',
+                    borderRadius: '999px',
+                  }}
+                >
+                  Domain Capacity Notice
+                </span>
+              </div>
+            </div>
+
+            <h3
+              id="smart-campus-modal-title"
+              style={{
+                fontSize: '20px',
+                fontWeight: 700,
+                color: 'var(--ink)',
+                marginBottom: '12px',
+                lineHeight: '1.3',
+              }}
+            >
+              Smart Campus – Registration Update
+            </h3>
+
+            <div
+              id="smart-campus-modal-desc"
+              style={{
+                fontSize: '14px',
+                color: '#5b4a3f',
+                lineHeight: '1.6',
+                marginBottom: '20px',
+              }}
+            >
+              <p style={{ marginBottom: '12px' }}>
+                Thank you for your interest in Smart Campus! We&apos;ve received an overwhelming response, and registrations for this domain have reached capacity.
+              </p>
+              <p style={{ marginBottom: '12px' }}>
+                We encourage you to explore our other domains. If you are genuinely interested in Smart Campus, please contact the coordinator at 8431909126 for assistance.
+              </p>
+              <p style={{ margin: 0, fontWeight: 500, color: 'var(--ink)' }}>
+                Thank you for your understanding!
+              </p>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                gap: '10px',
+                justifyContent: 'flex-end',
+                flexWrap: 'wrap',
+                borderTop: '1px solid rgba(59, 33, 22, 0.1)',
+                paddingTop: '16px',
+              }}
+            >
+              <a
+                href={SMART_CAMPUS_WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="pill"
+                style={{
+                  padding: '10px 18px',
+                  fontSize: '13.5px',
+                  fontWeight: 600,
+                  background: '#dcfce7',
+                  color: '#166534',
+                  borderColor: '#86efac',
+                  textDecoration: 'none',
+                }}
+              >
+                Chat on WhatsApp ↗
+              </a>
+              <button
+                type="button"
+                className="btn-dark"
+                onClick={() => {
+                  setSmartCampusModalOpen(false);
+                  if (formData.track_key === BLOCKED_TRACK_KEY && defaultTrackKey) {
+                    setFormData((prev) => ({ ...prev, track_key: defaultTrackKey }));
+                    setErrors((prev) => {
+                      const next = { ...prev };
+                      delete next.track_key;
+                      return next;
+                    });
+                  }
+                }}
+                style={{
+                  padding: '10px 20px',
+                  fontSize: '13.5px',
+                  borderRadius: '10px',
+                  cursor: 'pointer',
+                  fontWeight: 600,
+                }}
+              >
+                Explore Other Domains
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Unrecognized USN Alert Modal */}
       {usnAlertModal?.isOpen && (

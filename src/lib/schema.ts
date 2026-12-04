@@ -83,9 +83,14 @@ export function buildRegistrationSchema(content: SiteContent) {
         .trim()
         .min(val.teamNameMin || 3, `Team name must be at least ${val.teamNameMin || 3} characters`)
         .max(val.teamNameMax || 40, `Team name must be at most ${val.teamNameMax || 40} characters`),
-      track_key: z.enum(trackKeys, {
-        errorMap: () => ({ message: 'Please select a valid domain' }),
-      }),
+      track_key: z
+        .enum(trackKeys, {
+          errorMap: () => ({ message: 'Please select a valid domain' }),
+        })
+        .refine((key) => key !== 'smart-campus', {
+          message:
+            'Smart Campus – Registration Update: Registrations for this domain have reached capacity. Please choose another domain or contact the coordinator at wa.me/8431909126.',
+        }),
       members: z
         .array(memberSchema)
         .length(3, 'A team must have exactly 3 members')
